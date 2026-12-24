@@ -22,6 +22,13 @@ class WC_Email_Test extends \WC_Unit_Test_Case {
 	private $email_improvements_was_enabled;
 
 	/**
+	 * Temporary theme directory used by the template file tests.
+	 *
+	 * @var string|null
+	 */
+	private $temporary_theme_dir = null;
+
+	/**
 	 * Enable email improvements so Cc/Bcc settings would normally be honoured, and load the email classes.
 	 */
 	public function setUp(): void {
@@ -35,9 +42,15 @@ class WC_Email_Test extends \WC_Unit_Test_Case {
 	}
 
 	/**
-	 * Restore the feature flag.
+	 * Restore the feature flag and remove the temporary theme directory.
 	 */
 	public function tearDown(): void {
+		if ( null !== $this->temporary_theme_dir ) {
+			$this->rmdir( $this->temporary_theme_dir );
+			$this->delete_folders( $this->temporary_theme_dir );
+			$this->temporary_theme_dir = null;
+		}
+
 		wc_get_container()->get( FeaturesController::class )->change_feature_enable( 'email_improvements', $this->email_improvements_was_enabled );
 
 		parent::tearDown();
@@ -483,5 +496,121 @@ class WC_Email_Test extends \WC_Unit_Test_Case {
 				parent::__construct();
 			}
 		};
+	}
+
+	/**
+	 * @testdox Copying a template to the theme only reports success when the file was copied.
+	 *
+	 * @testWith [true]
+	 *           [false]
+	 *
+	 * @param bool $source_exists Whether the core template can be read.
+	 */
+	public function test_move_template_action_reports_whether_the_file_was_copied( bool $source_exists ): void {
+		$theme_dir = $this->use_temporary_theme_dir();
+		if ( ! $source_exists ) {
+			add_filter( 'woocommerce_locate_core_template', fn() => $theme_dir . '/missing.php' );
+		}
+
+		$email       = $this->create_email_with_template();
+		$copy_events = did_action( 'woocommerce_copy_email_template' );
+
+		set_error_handler( '__return_true', E_WARNING ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- copy() raises a warning when it fails.
+		ob_start();
+		try {
+			$this->invoke_email_method( $email, 'move_template_action', 'template_html' );
+		} finally {
+			$output = ob_get_clean();
+			restore_error_handler();
+		}
+
+		$theme_file = $email->get_theme_template_file( $email->template_html );
+		if ( $source_exists ) {
+			$this->assertFileExists( $theme_file );
+			$this->assertStringContainsString( 'Template file copied to theme.', $output );
+			$this->assertSame( $copy_events + 1, did_action( 'woocommerce_copy_email_template' ) );
+		} else {
+			$this->assertFileDoesNotExist( $theme_file );
+			$this->assertStringNotContainsString( 'Template file copied to theme.', $output, 'A failed copy must not be reported as a success.' );
+			$this->assertStringContainsString( 'Could not copy the template file to the theme.', $output );
+			$this->assertSame( $copy_events, did_action( 'woocommerce_copy_email_template' ), 'The copied hook must not fire when nothing was copied.' );
+		}
+	}
+
+	/**
+	 * @testdox Saving a template that cannot be fully written redirects with an error.
+	 */
+	public function test_save_template_reports_a_failed_write(): void {
+		if ( ! is_writable( '/dev/full' ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+			$this->markTestSkipped( 'This test needs /dev/full to simulate a full disk.' );
+		}
+
+		$this->use_temporary_theme_dir();
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		if ( is_multisite() ) {
+			grant_super_admin( get_current_user_id() );
+		}
+
+		$email      = $this->create_email_with_template();
+		$theme_file = $email->get_theme_template_file( $email->template_html );
+		wp_mkdir_p( dirname( $theme_file ) );
+		symlink( '/dev/full', $theme_file );
+
+		add_filter(
+			'wp_redirect',
+			static function ( $location ) {
+				throw new \RuntimeException( esc_url_raw( $location ) );
+			}
+		);
+
+		$this->expectException( \RuntimeException::class );
+		$this->expectExceptionMessage( 'wc_error=' );
+
+		set_error_handler( '__return_true', E_NOTICE ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- fwrite() raises a notice when it fails.
+		try {
+			$this->invoke_email_method( $email, 'save_template', 'Template code', $email->template_html );
+		} finally {
+			restore_error_handler();
+			unlink( $theme_file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- wp_delete_file() is filterable, and this must remove the link itself.
+		}
+	}
+
+	/**
+	 * Point the current theme at an empty temporary directory, removed in tearDown().
+	 *
+	 * @return string The directory path.
+	 */
+	private function use_temporary_theme_dir(): string {
+		$this->temporary_theme_dir = get_temp_dir() . 'wc-email-test-' . wp_generate_password( 8, false );
+		wp_mkdir_p( $this->temporary_theme_dir );
+		add_filter( 'stylesheet_directory', fn() => $this->temporary_theme_dir );
+
+		return $this->temporary_theme_dir;
+	}
+
+	/**
+	 * Create an email whose HTML template is a real core template.
+	 *
+	 * @return WC_Email
+	 */
+	private function create_email_with_template(): WC_Email {
+		$email                = new WC_Email();
+		$email->template_base = WC()->plugin_path() . '/templates/';
+		$email->template_html = 'emails/customer-note.php';
+
+		return $email;
+	}
+
+	/**
+	 * Call a protected method of an email.
+	 *
+	 * @param WC_Email $email   The email.
+	 * @param string   $method  The method name.
+	 * @param mixed    ...$args The method arguments.
+	 */
+	private function invoke_email_method( WC_Email $email, string $method, ...$args ): void {
+		$reflected_method = new \ReflectionMethod( $email, $method );
+		$reflected_method->setAccessible( true );
+		$reflected_method->invoke( $email, ...$args );
 	}
 }

@@ -1575,9 +1575,9 @@ class WC_Email extends WC_Settings_API {
 				$f = fopen( $file, 'w+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_fopen
 
 				if ( false !== $f ) {
-					fwrite( $f, $code ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_fwrite
-					fclose( $f ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_fclose
-					$saved = true;
+					$bytes_written = fwrite( $f, $code ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+					$closed        = fclose( $f ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+					$saved         = strlen( $code ) === $bytes_written && $closed;
 				}
 			}
 
@@ -1618,7 +1618,18 @@ class WC_Email extends WC_Settings_API {
 				$template_file = apply_filters( 'woocommerce_locate_core_template', $core_file, $template, $this->template_base, $this->id );
 
 				// Copy template file.
-				copy( $template_file, $theme_file );
+				if ( ! copy( $template_file, $theme_file ) ) {
+					// A partial copy would override the core template, so don't leave one behind.
+					if ( file_exists( $theme_file ) ) {
+						wp_delete_file( $theme_file );
+					}
+					?>
+					<div class="error">
+						<p><?php echo esc_html__( 'Could not copy the template file to the theme.', 'woocommerce' ); ?></p>
+					</div>
+					<?php
+					return;
+				}
 
 				/**
 				 * Action hook fired after copying email template file.

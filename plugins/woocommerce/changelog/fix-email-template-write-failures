@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Report an error when an email template cannot be copied to the theme or saved, instead of reporting success.
