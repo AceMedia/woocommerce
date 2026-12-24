@@ -109,6 +109,7 @@ class WC_Admin_Exporters {
 			'wc_product_export_params',
 			array(
 				'export_nonce' => wp_create_nonce( 'wc-product-export' ),
+				'i18n_error'   => __( 'The export could not be completed. Please try again.', 'woocommerce' ),
 			)
 		);
 	}
@@ -186,7 +187,10 @@ class WC_Admin_Exporters {
 		}
 
 		$exporter->set_page( $step );
-		$exporter->generate_file();
+
+		if ( ! $exporter->generate_file() ) {
+			wp_send_json_error( array( 'message' => __( 'The export file could not be written. Check that the uploads directory is writable and has free space, then try again.', 'woocommerce' ) ) );
+		}
 
 		$query_args = apply_filters(
 			'woocommerce_export_get_ajax_query_args',

@@ -200,7 +200,17 @@ abstract class WC_CSV_Batch_Exporter extends WC_CSV_Exporter {
 			$header = chr( 239 ) . chr( 187 ) . chr( 191 ) . $this->export_column_headers();
 
 			// We need to use a temporary file to store headers, this will make our life so much easier.
-			@file_put_contents( $this->get_headers_row_file_path(), $header ); //phpcs:ignore WordPress.VIP.FileSystemWritesDisallow.file_ops_file_put_contents, Generic.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_read_file_put_contents
+			if ( strlen( $header ) !== @file_put_contents( $this->get_headers_row_file_path(), $header ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+				wc_get_logger()->error(
+					sprintf(
+						/* translators: %s: file path */
+						__( 'Failed to write CSV export data to %s. The exported file may be incomplete.', 'woocommerce' ),
+						$this->get_headers_row_file_path()
+					),
+					$log_context
+				);
+				$written = false;
+			}
 		}
 
 		return $written;

@@ -479,4 +479,32 @@ class WC_Product_CSV_Exporter_Test extends \WC_Unit_Test_Case {
 		$this->assertSame( 'US', $rows[ $variation->get_id() ]['customs_country_of_origin'], 'A variation origin override should export its own value.' );
 		$this->assertNull( $rows[ $variation->get_id() ]['customs_description'], 'An inherited description must export as an empty override.' );
 	}
+
+	/**
+	 * @testdox Writing CSV data reports a failure when the headers row file cannot be written.
+	 */
+	public function test_write_csv_data_reports_a_failed_headers_row_write(): void {
+		$exporter = new WC_Product_CSV_Exporter();
+		$exporter->set_filename( 'wc-csv-exporter-failed-headers-test' );
+		$exporter->get_file();
+
+		$reflected_exporter = new ReflectionClass( WC_Product_CSV_Exporter::class );
+		$write_csv_data     = $reflected_exporter->getMethod( 'write_csv_data' );
+		$write_csv_data->setAccessible( true );
+		$get_file_path = $reflected_exporter->getMethod( 'get_file_path' );
+		$get_file_path->setAccessible( true );
+		$file_path = $get_file_path->invoke( $exporter );
+
+		// A directory in its place makes the headers row file impossible to write.
+		mkdir( $file_path . '.headers' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+
+		try {
+			$written = $write_csv_data->invoke( $exporter, "sku,name\n" );
+		} finally {
+			rmdir( $file_path . '.headers' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+			wp_delete_file( $file_path );
+		}
+
+		$this->assertFalse( $written, 'Without its headers row file, the download would get a header that ignores the selected columns.' );
+	}
 }

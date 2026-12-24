@@ -31,6 +31,7 @@
 			timestamp      = currentDate.getTime(),
 			filename       = 'wc-product-export-' + day + '-' + month + '-' + year + '-' + timestamp + '.csv';
 
+		event.data.productExportForm.$form.find( '.woocommerce-exporter-error' ).remove();
 		event.data.productExportForm.$form.addClass( 'woocommerce-exporter__exporting' );
 		event.data.productExportForm.$form.find('.woocommerce-exporter-progress').val( 0 );
 		event.data.productExportForm.$form.find('.woocommerce-exporter-button').prop( 'disabled', true );
@@ -78,13 +79,27 @@
 						$this.$form.find('.woocommerce-exporter-progress').val( response.data.percentage );
 						$this.processStep( parseInt( response.data.step, 10 ), data, response.data.columns, filename );
 					}
+				} else {
+					$this.showError( response.data && response.data.message );
 				}
-
 
 			}
 		} ).fail( function( response ) {
 			window.console.log( response );
+			$this.showError();
 		} );
+	};
+
+	/**
+	 * Show why the export stopped, and let the user try again.
+	 */
+	productExportForm.prototype.showError = function( message ) {
+		var $error = $( '<div class="woocommerce-exporter-error notice notice-error inline" role="alert"><p></p></div>' );
+
+		$error.find( 'p' ).text( message || wc_product_export_params.i18n_error );
+		this.$form.prepend( $error );
+		this.$form.removeClass( 'woocommerce-exporter__exporting' );
+		this.$form.find( '.woocommerce-exporter-button' ).prop( 'disabled', false );
 	};
 
 	/**

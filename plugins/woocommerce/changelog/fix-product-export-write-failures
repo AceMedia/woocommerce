@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Show an error when the product CSV export file cannot be written, instead of offering an incomplete file for download.
