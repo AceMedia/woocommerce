@@ -64,7 +64,7 @@ class StoreOutputChecks {
 	 * A likely conflict also names the address where it was seen. It doesn't name a plugin: any list of
 	 * plugins goes stale, and several can change the same output.
 	 *
-	 * @return array<int, array{id:string,ok:bool|null,blocks:string,group:string,level:string,name:string,label:string,why:string,fix:string,fix_url:string,conflict:bool,pending:bool,no_product:bool,timed_out:bool,seen_at:string,source:string,product:int}>
+	 * @return array<int, array{id:string,ok:bool|null,blocks:string,group:string,level:string,name:string,label:string,why:string,fix:string,fix_url:string,conflict:bool,pending:bool,no_product:bool,no_policy:bool,timed_out:bool,seen_at:string,source:string,product:int}>
 	 */
 	public function all(): array {
 		return $this->all_for( $this->responses() );
@@ -76,7 +76,7 @@ class StoreOutputChecks {
 	 * @since 11.4.0
 	 *
 	 * @param StoreResponses $responses Responses of the scan.
-	 * @return array<int, array{id:string,ok:bool|null,blocks:string,group:string,level:string,name:string,label:string,why:string,fix:string,fix_url:string,conflict:bool,pending:bool,no_product:bool,timed_out:bool,seen_at:string,source:string,product:int}>
+	 * @return array<int, array{id:string,ok:bool|null,blocks:string,group:string,level:string,name:string,label:string,why:string,fix:string,fix_url:string,conflict:bool,pending:bool,no_product:bool,no_policy:bool,timed_out:bool,seen_at:string,source:string,product:int}>
 	 */
 	public function all_for( StoreResponses $responses ): array {
 		// The home page first: when it can't be reached, no other request is made.
@@ -125,11 +125,23 @@ class StoreOutputChecks {
 				$source  = self::search_seen( $responses );
 				$seen_at = '' !== $source ? self::catalog_search_url( $responses ) : '';
 			}
+			if ( in_array( $check['id'], array( 'sitemap_lists_products', 'sitemap_lastmod' ), true ) && false === $ok && '' !== $this->sitemap_loop ) {
+				// A redirect loop shows once, on the sitemap row: a sitemap no one can open has no dates to check.
+				$skipped = 'sitemap_lastmod' === $check['id'];
+				$ok      = $skipped ? null : $ok;
+				$source  = 'redirect_loop';
+				$seen_at = $this->sitemap_loop;
+				if ( ! $skipped ) {
+					$check = array_merge( $check, ReadinessCopy::sitemap_loop() );
+				}
+			}
 			if ( 'llms_txt_links_resolve' === $check['id'] && false === $ok ) {
 				// Where the file comes from picks the fix, and the broken link is named.
 				$source  = $this->llms_txt_source( $responses, true );
 				$seen_at = $this->broken_llms_link;
 			}
+			// Not checked rather than couldn't check: no privacy or refund and returns page is set and published.
+			$no_policy            = 'policy_pages_linked' === $check['id'] && null === $ok && array() === self::policy_pages();
 			$results[ $position ] = array(
 				'id'         => $check['id'],
 				'ok'         => $ok,
@@ -146,8 +158,10 @@ class StoreOutputChecks {
 				'skipped'    => $skipped,
 				// Not checked rather than couldn't check: the check reads a product page and there was no product to open.
 				'no_product' => $this->take_no_product_page() && null === $ok,
-				// Couldn't check because a page it needs took longer than StoreResponses::TIMEOUT, or was skipped after MAX_TIMEOUTS timeouts.
-				'timed_out'  => null === $ok && ! $pending && $timed_out,
+				'no_policy'  => $no_policy,
+				// Couldn't check because a page it needs took longer than StoreResponses::TIMEOUT, or was skipped after MAX_TIMEOUTS
+				// timeouts. A missing policy page is the reason to show: the check needs one before a faster store would help.
+				'timed_out'  => null === $ok && ! $pending && ! $no_policy && $timed_out,
 				'seen_at'    => $seen_at,
 				'source'     => $source,
 				// The product whose page failed, 0 when the check doesn't read product pages or didn't fail on one.
@@ -239,6 +253,14 @@ class StoreOutputChecks {
 	private string $broken_llms_link = '';
 
 	/**
+	 * The sitemap whose redirects went round in a loop in the last sitemap check, or '' when there was none
+	 * or another sitemap loaded: then the loop isn't why the check failed.
+	 *
+	 * @var string
+	 */
+	private string $sitemap_loop = '';
+
+	/**
 	 * Whether the check being run needed a product page and the scan had no product to open.
 	 *
 	 * @var bool
@@ -269,26 +291,28 @@ class StoreOutputChecks {
 				'fix_url' => '',
 			),
 			array(
-				'id'      => 'product_jsonld_present',
-				'group'   => 'understand',
-				'test'    => fn( StoreResponses $responses ): ?bool => $this->with_products( $responses, static fn( array $products ): bool => array() !== $products ),
-				'blocks'  => 'discovery',
-				'name'    => __( 'A recent product page has product structured data', 'woocommerce' ),
-				'label'   => __( 'A recent product page has no product structured data', 'woocommerce' ),
-				'why'     => __( 'Shopping crawlers and search engines read the product\'s JSON-LD to get its name, price and stock without guessing from the page.', 'woocommerce' ),
-				'fix'     => __( 'WooCommerce adds it to the product page. Check whether your theme or an SEO plugin turns WooCommerce\'s structured data off.', 'woocommerce' ),
-				'fix_url' => '',
-				'seen_at' => 'product',
+				'id'       => 'product_jsonld_present',
+				'group'    => 'understand',
+				'test'     => fn( StoreResponses $responses ): ?bool => $this->with_products( $responses, static fn( array $products ): bool => array() !== $products ),
+				'blocks'   => 'discovery',
+				'name'     => __( 'A recent product page has product structured data', 'woocommerce' ),
+				'label'    => __( 'A recent product page has no product structured data', 'woocommerce' ),
+				'why'      => __( 'Shopping crawlers and search engines read the product\'s JSON-LD to get its name, price and stock without guessing from the page.', 'woocommerce' ),
+				'fix'      => __( 'WooCommerce adds it to the product page. Check whether your theme or an SEO plugin turns WooCommerce\'s structured data off.', 'woocommerce' ),
+				'fix_url'  => '',
+				// WooCommerce prints it on every product page, so a page without it points to a theme or plugin removing it.
+				'conflict' => true,
+				'seen_at'  => 'product',
 			),
 			array(
 				'id'       => 'product_jsonld_from_core',
 				'group'    => 'understand',
-				'test'     => fn( StoreResponses $responses ): ?bool => $this->with_products( $responses, static fn( array $products ): ?bool => array() === $products ? null : self::has_only_core_product( $products, $responses ) ),
+				'test'     => fn( StoreResponses $responses ): ?bool => $this->with_products( $responses, static fn( array $products ): ?bool => array() === $products ? false : self::has_only_core_product( $products, $responses ) ),
 				'blocks'   => 'discovery',
 				'name'     => __( 'Product structured data comes from WooCommerce, once', 'woocommerce' ),
-				'label'    => __( 'Something replaces or repeats WooCommerce\'s product structured data', 'woocommerce' ),
-				'why'      => __( 'AI assistants may read values that differ from your product, or two versions of it.', 'woocommerce' ),
-				'fix'      => __( 'Usually an SEO plugin or your theme. Check its schema settings; if you chose this, you can ignore it.', 'woocommerce' ),
+				'label'    => __( 'Something removes, replaces or repeats WooCommerce\'s product structured data', 'woocommerce' ),
+				'why'      => __( 'AI assistants may read values that differ from your product, two versions of it, or none.', 'woocommerce' ),
+				'fix'      => __( 'Usually an SEO plugin or your theme. Check its schema settings; if you chose to use its product details instead, you can ignore it.', 'woocommerce' ),
 				'fix_url'  => '',
 				'conflict' => true,
 				'seen_at'  => 'product',
@@ -772,11 +796,18 @@ class StoreOutputChecks {
 		$seen    = array_fill_keys( $queue, true );
 		$budget  = count( $queue ) + self::MAX_CHILD_SITEMAPS;
 		$unknown = null === $robots;
+		$loaded  = false;
+		$loops   = array();
+		$named   = array();
+
+		$this->sitemap_loop = '';
 		for ( $i = 0; isset( $queue[ $i ] ) && $i < $budget; $i++ ) {
-			$body = $this->sitemap_body( $responses, $queue[ $i ], $unknown );
+			$body = $this->sitemap_body( $responses, $queue[ $i ], $unknown, $loops );
 			if ( null === $body ) {
 				continue;
 			}
+			// A page served in place of a missing sitemap doesn't rule out the loop as the cause.
+			$loaded = $loaded || self::is_sitemap( $body );
 			if ( $test( $body ) ) {
 				return true;
 			}
@@ -784,12 +815,20 @@ class StoreOutputChecks {
 				if ( ! StoreResponses::is_store_url( $child ) ) {
 					continue;
 				}
-				$child = self::absolute_url( $child );
+				$child   = self::absolute_url( $child );
+				$named[] = $child;
 				if ( ! isset( $seen[ $child ] ) ) {
 					$seen[ $child ] = true;
 					$queue[]        = $child;
 				}
 			}
+		}
+		if ( array() !== array_intersect( $loops, $named ) ) {
+			// The index loaded, and the child no one could read may be the one that lists products. robots.txt may list that child too.
+			return null;
+		}
+		if ( ! $loaded ) {
+			$this->sitemap_loop = $loops[0] ?? '';
 		}
 		return $unknown ? null : false;
 	}
@@ -806,14 +845,21 @@ class StoreOutputChecks {
 	/**
 	 * Body of a sitemap response with status 200, or null. A failed request, or
 	 * any status other than 200, 404 or 410 (a firewall's 403, a 5xx), marks the check unknown.
+	 * A redirect loop doesn't: it is added to `$loops` instead.
 	 *
 	 * @param StoreResponses $responses Store responses.
 	 * @param string         $url       URL or path.
 	 * @param bool           $unknown   Whether a sitemap could not be loaded. Passed by reference.
+	 * @param string[]       $loops     Sitemaps that redirect in a loop. Passed by reference.
 	 * @return string|null
 	 */
-	private function sitemap_body( StoreResponses $responses, string $url, bool &$unknown ): ?string {
+	private function sitemap_body( StoreResponses $responses, string $url, bool &$unknown, array &$loops ): ?string {
 		$response = $responses->get( $url );
+		if ( null === $response && $responses->redirects( $url )['loop'] ) {
+			// Crawlers can't open a sitemap that redirects in a loop either, so this is a failure, not couldn't check.
+			$loops[] = $url;
+			return null;
+		}
 		if ( null === $response || ! in_array( $response['status'], self::ANSWER_STATUSES, true ) ) {
 			$unknown = true;
 			return null;
@@ -1832,6 +1878,15 @@ class StoreOutputChecks {
 	}
 
 	/**
+	 * Whether a body is a sitemap or a sitemap index, not a page.
+	 *
+	 * @param string $body Response body.
+	 */
+	private static function is_sitemap( string $body ): bool {
+		return 1 === preg_match( '#<(urlset|sitemapindex)[\s>]#i', $body );
+	}
+
+	/**
 	 * Whether a sitemap index names a product sitemap (product-sitemap.xml,
 	 * wp-sitemap-posts-product-1.xml, or ?sitemap-subtype=product), or a urlset lists a product page.
 	 * A category sitemap and a page that isn't a sitemap never count.
@@ -1839,7 +1894,7 @@ class StoreOutputChecks {
 	 * @param string $xml Sitemap body.
 	 */
 	private static function names_products( string $xml ): bool {
-		if ( ! preg_match( '#<(urlset|sitemapindex)[\s>]#i', $xml ) ) {
+		if ( ! self::is_sitemap( $xml ) ) {
 			return false;
 		}
 		if ( 1 === preg_match( '#<loc>[^<]*(?:product-sitemap|wp-sitemap-posts-product-)[^<]*\.xml\s*</loc>#i', $xml ) ) {
@@ -2370,7 +2425,7 @@ class StoreOutputChecks {
 	}
 
 	/**
-	 * Whether the focused product's page has its rating in its JSON-LD. Null when the page didn't load or was cut off.
+	 * Whether the focused product's page has its rating in its JSON-LD. Null when the page didn't load, was cut off or has no Product items.
 	 *
 	 * @param StoreResponses $responses Store responses.
 	 */
@@ -2380,7 +2435,11 @@ class StoreOutputChecks {
 		if ( null === $page || null === $product ) {
 			return null;
 		}
-		foreach ( self::naming( JsonLd::items( $page['body'], 'Product', 'ProductGroup' ), $product ) as $item ) {
+		$items = JsonLd::items( $page['body'], 'Product', 'ProductGroup' );
+		if ( array() === $items ) {
+			return null;
+		}
+		foreach ( self::naming( $items, $product ) as $item ) {
 			if ( ! empty( $item['aggregateRating'] ) || ! empty( $item['review'] ) ) {
 				return true;
 			}
@@ -2390,19 +2449,31 @@ class StoreOutputChecks {
 	}
 
 	/**
+	 * The privacy policy and refund and returns pages the store set, when published: the pages the
+	 * policy links check looks for. The same test as the setup steps (StoreConditions::is_policy_page()).
+	 *
+	 * @return int[]
+	 */
+	private static function policy_pages(): array {
+		return array_values(
+			array_filter(
+				array_map(
+					static fn( string $option ): int => (int) get_option( $option ),
+					array( AgenticCommerceSettings::PRIVACY_PAGE_OPTION, AgenticCommerceSettings::REFUND_RETURNS_PAGE_OPTION )
+				),
+				array( StoreConditions::class, 'is_policy_page' )
+			)
+		);
+	}
+
+	/**
 	 * Whether the home page links to the privacy policy and refund and returns pages the store set.
 	 * Null when the page didn't load or neither page is set: the page checks report a missing page.
 	 *
 	 * @param array{status:int,body:string,headers:array<string,string>}|null $home Home page.
 	 */
 	private static function links_policy_pages( ?array $home ): ?bool {
-		$pages = array_filter(
-			array_map(
-				static fn( string $option ): int => (int) get_option( $option ),
-				array( AgenticCommerceSettings::PRIVACY_PAGE_OPTION, AgenticCommerceSettings::REFUND_RETURNS_PAGE_OPTION )
-			),
-			static fn( int $id ): bool => $id > 0 && 'publish' === get_post_status( $id )
-		);
+		$pages = self::policy_pages();
 		if ( null === $home || array() === $pages ) {
 			return null;
 		}
